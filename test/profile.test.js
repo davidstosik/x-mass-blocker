@@ -15,9 +15,15 @@ describe("classifyLookup", () => {
     assert.equal(classifyLookup(200, { errors: [{ message: "Timeout" }] }), null);
   });
 
-  test("HTTP 200 without a user result is not_found", () => {
-    assert.deepEqual(classifyLookup(200, { data: {} }), { kind: "not_found" });
-    assert.deepEqual(classifyLookup(200, { data: { user: {} } }), { kind: "not_found" });
+  test("HTTP 200 with an unrecognized payload is inconclusive", () => {
+    for (const body of [{}, [], { data: {} }, { data: { user: null } }, user(null), user({})]) {
+      assert.equal(classifyLookup(200, body), null);
+    }
+  });
+
+  test("an explicit user-not-found error is terminal", () => {
+    const lookup = classifyLookup(200, { errors: [{ code: 50, message: "User not found." }] });
+    assert.deepEqual(judgeProfile("alice", lookup, null), { status: "not_found" });
   });
 
   test("UserUnavailable is suspended when the reason says so", () => {

@@ -38,7 +38,7 @@ function actionResponse({ action, handle, userId, url = `https://x.com/i/api/1.1
   };
 }
 
-async function fixture(t, { blocked = true, initialVerification, recovery = [] } = {}) {
+async function fixture(t, { blocked = true, initialVerification, recovery = [], inconclusiveLookup = false } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "xmb-run-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = { session: path.join(dir, "session.json"), results: path.join(dir, "results.jsonl") };
@@ -77,7 +77,9 @@ async function fixture(t, { blocked = true, initialVerification, recovery = [] }
             if (recovery.length && index === 0) throw new Error("Fixture page crashed");
             const target = new URL(url).pathname.slice(1);
             visited.push(target);
-            events.emit("response", lookup(target, "42", { blocked: blocked || target === "removed" }));
+            const response = lookup(target, "42", { blocked: blocked || target === "removed" });
+            if (inconclusiveLookup) response.json = async () => ({});
+            events.emit("response", response);
           }
         },
         url: () => location,
@@ -111,7 +113,9 @@ async function fixture(t, { blocked = true, initialVerification, recovery = [] }
         close: async () => {},
         on: events.on.bind(events),
         off: events.off.bind(events),
-        evaluate: async () => ({ kind: "profile", handle: visited.at(-1), blocked: blocked || visited.at(-1) === "removed" }),
+        evaluate: async () => inconclusiveLookup ? null : ({
+          kind: "profile", handle: visited.at(-1), blocked: blocked || visited.at(-1) === "removed",
+        }),
       };
       return page;
     };
@@ -319,6 +323,23 @@ function shortenRetries(t) {
   TIMING.retryDelays = [0, 0];
   t.after(() => { TIMING.retryDelays = delays; });
 }
+
+test("an inconclusive lookup exhausts retries and stays eligible for the next run", async (t) => {
+  const f = await fixture(t, { inconclusiveLookup: true });
+  const originalTiming = { ...TIMING };
+  Object.assign(TIMING, { retryDelays: [0], profileTimeout: 5, pollInterval: 1 });
+  t.after(() => Object.assign(TIMING, originalTiming));
+  await f.session(`${A}:first:initial`);
+
+  const summary = await f.run();
+  assert.equal(summary.failed, 1);
+  assert.equal(summary.stopped, null);
+  assert.deepEqual(f.visited, ["target", "target"]);
+  assert.equal((await ResultLog.load(f.paths.results, A)).latest("target").status, "failed");
+
+  assert.equal((await f.run()).failed, 1);
+  assert.deepEqual(f.visited, ["target", "target", "target", "target"]);
+});
 
 test("temporary verification failure on a replacement page backs off and retries", async (t) => {
   const f = await fixture(t, { blocked: false, recovery: [{ status: 503 }, {}] });

@@ -60,11 +60,13 @@ export function classifyLookup(httpStatus, body) {
   if (httpStatus === 429) return { kind: "rate_limited" };
   if (httpStatus !== 200 || !body || typeof body !== "object") return null;
 
-  const user = body.data?.user;
-  if (body.errors && !user) return null;
-
-  const result = user?.result;
-  if (!result) return { kind: "not_found" };
+  const result = body.data?.user?.result;
+  if (!result) {
+    // X error 50 means "User not found".
+    return Array.isArray(body.errors) && body.errors.some((error) => error?.code === 50)
+      ? { kind: "not_found" }
+      : null;
+  }
 
   if (result.__typename === "UserUnavailable") {
     const reason = String(result.reason ?? result.message ?? result.unavailable_message?.text ?? "");

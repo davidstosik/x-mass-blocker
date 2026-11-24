@@ -126,11 +126,14 @@ Options for `run`:
 
 Exit codes: `0` done, `1` error, `2` stopped early (daily cap, rate limit or repeated failures: run again later), `3` not logged in.
 
+A run that finishes with one or more targets that exhausted their retries exits with code `1`. An early stop still exits with code `2`. With `--json`, the run prints its summary in both cases.
+
 ## How it works
 
 - It downloads the list and skips accounts a previous run already settled (blocked, already blocked, suspended or deleted).
 - It drives your installed Chrome through [Playwright](https://playwright.dev), headless, with your saved session, and hides the usual automation markers.
 - For each username it opens `x.com/USERNAME` and reads both X's own API response and the page to tell whether the account exists, is suspended or is already blocked.
+- It records a missing account only when X explicitly reports it. If the response and page are both inconclusive, it retries the lookup and leaves the target eligible for future runs.
 - It checks that the profile and the Block menu show the right handle, then blocks through the ··· menu the way you would, one account every 3 to 5 seconds.
 - It records a block or unblock after X confirms the target’s user ID and handle. If the action reply is missing, a retry can confirm the change by checking the block state of the same user ID.
 - On errors it retries after 30 seconds, then 15 minutes twice. It stops after 3 failures in a row or when X keeps rate limiting.

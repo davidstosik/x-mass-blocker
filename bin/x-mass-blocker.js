@@ -38,6 +38,7 @@ Login, logout and run (including dry runs) require exclusive access to the state
 If it is busy, try again after the other command finishes.
 
 Exit codes: 0 done, 1 error, 2 stopped early (run again later), 3 not logged in.
+A run that finishes with exhausted retries exits 1. With --json, it still prints the summary.
 Session and results are kept in ${paths.dir}
 (set X_MASS_BLOCKER_HOME to use another folder).
 `;
@@ -104,7 +105,8 @@ async function runCommand(args, paths) {
         (summary.remaining === null ? "" : ` ${n(summary.remaining)} accounts left on the list.`),
     );
   }
-  return summary.stopped ? EXIT.STOPPED : EXIT.OK;
+  if (summary.stopped) return EXIT.STOPPED;
+  return summary.failed > 0 ? EXIT.ERROR : EXIT.OK;
 }
 
 const STATUS_ORDER = [
