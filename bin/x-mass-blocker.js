@@ -7,6 +7,7 @@ import { login, loginWithPastedCookies, logout } from "../src/login.js";
 import { ResultLog } from "../src/results.js";
 import { run } from "../src/runner.js";
 import { withStateLock } from "../src/state-lock.js";
+import { upgradeLog } from "../src/upgrade-log.js";
 
 const help = (paths) => `Block every X account on levels.io's "blocked for AI reply" list.
 
@@ -14,10 +15,16 @@ Usage:
   x-mass-blocker login [--paste]   Log in to X in Chrome and save the session
   x-mass-blocker run [options]     Unblock accounts removed from the list, then block the rest
   x-mass-blocker stats [--json]    Count the results so far
+  x-mass-blocker upgrade-log      Preview verified target-ID backfills as JSON
   x-mass-blocker logout            Log the saved session out of X, then delete it
 
 Options for login:
   --paste                Paste the auth_token and ct0 cookies instead of opening Chrome
+
+Options for upgrade-log:
+  --apply                Back up and atomically replace results.jsonl if rows can be upgraded
+  --mapping FILE         Read explicit historical row-to-ID mappings from a local JSON file
+  --feed FILE            Read a local accounts feed JSON file for candidate IDs only
 
 Options for run:
   --dry-run              Open each menu and check it, but never block, unblock or record anything
@@ -36,7 +43,7 @@ Run saves action intents before clicking and credits actions only after X confir
 If a reply is missing and the desired state is already present, ownership remains unresolved.
 Ctrl-C stops new work and lets an action in flight settle. A second Ctrl-C closes the browser and exits.
 
-Login, logout and run (including dry runs) require exclusive access to the state folder.
+Login, logout, run (including dry runs) and upgrade-log --apply require exclusive access to the state folder.
 If it is busy, try again after the other command finishes.
 
 Exit codes: 0 done, 1 error, 2 stopped early (run again later), 3 not logged in, 130 interrupted.
@@ -170,7 +177,23 @@ async function statsCommand(args, paths) {
   return EXIT.OK;
 }
 
-const COMMANDS = { login: loginCommand, run: runCommand, stats: statsCommand, logout: logoutCommand };
+async function upgradeLogCommand(args, paths) {
+  const options = parse(args, {
+    apply: { type: "boolean" },
+    mapping: { type: "string" },
+    feed: { type: "string" },
+  });
+  console.log(JSON.stringify(await upgradeLog(paths, options), null, 2));
+  return EXIT.OK;
+}
+
+const COMMANDS = {
+  login: loginCommand,
+  run: runCommand,
+  stats: statsCommand,
+  "upgrade-log": upgradeLogCommand,
+  logout: logoutCommand,
+};
 
 async function main(argv) {
   const [command, ...args] = argv;

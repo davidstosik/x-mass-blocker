@@ -108,6 +108,7 @@ Once I agree, run these commands from the checkout you reviewed:
 | `login --paste` | Asks for the `auth_token` and `ct0` cookies (copied from a logged-in browser) instead. |
 | `run` | Unblocks accounts removed from the list, then blocks the rest. |
 | `stats [--json]` | Counts results across the journal, keeping each account’s targets separate. |
+| `upgrade-log [--apply] [--mapping FILE] [--feed FILE]` | Previews or applies verified target IDs in the results journal offline. |
 | `logout` | Logs the saved session out of X, checks that X no longer accepts it, then deletes it. |
 
 Options for `run`:
@@ -148,14 +149,48 @@ The script verifies that the profile's stable X user ID matches the ID saved wit
 
 A broken or cut-off download would look like a mass pardon. So if more than 10 accounts, or 5% of the script's blocks, left the list at once, the script unblocks none of them and says so. If the list really shrank, run again with `--allow-mass-unblock`.
 
+### Backfill target IDs in an older journal
+
+Run from a checkout containing the upgrade command. It uses the journal in your configured state directory and works offline without an X session.
+
+```sh
+node bin/x-mass-blocker.js upgrade-log
+node bin/x-mass-blocker.js upgrade-log --mapping historical-ids.json
+node bin/x-mass-blocker.js upgrade-log --mapping historical-ids.json --apply
+```
+
+The JSON report lists verified `backfills`, `unresolved` rows, and `conflicts`. The command can use a valid target ID from the same action ID, journal owner, list, and case-insensitive username. A username shared by separate actions supplies no historical evidence on its own. Mismatch rows cannot supply or receive a backfill.
+
+If you have independent evidence of a row's original target, copy its one-based `line` and complete `row` object from the preview into an array in `historical-ids.json`, and add the verified target `userId` as a decimal string. For example:
+
+```json
+[
+  {
+    "line": 1,
+    "row": {
+      "accountId": "123456789",
+      "username": "example",
+      "status": "blocked",
+      "list": "/absolute/path/to/list.txt",
+      "at": "2026-11-20T09:42:03.551Z"
+    },
+    "userId": "9007199254740993"
+  }
+]
+```
+
+You can pass a local copy of the [public accounts feed](https://blockedforaireply.levels.io/api/accounts.json) with `--feed accounts.json`. For unresolved rows, the report lists username matches from `accounts[].username` and decimal string `accounts[].id` as candidates only. A current match cannot establish the target of a historical block or qualify it for a pardon.
+
+With `--apply`, the command takes the state lock, saves an unchanged backup alongside the journal at the reported `backup` path, and atomically replaces the journal if there are verified backfills. Unresolved and conflicting rows stay as they were. Rerunning an upgrade with no further backfills creates no backup and leaves the journal untouched. The upgrade preserves existing valid target IDs and never changes the journal owner (`accountId`). See below for migrating older rows whose owner is unknown.
+
 ## Files and privacy
 
-Commands that use the session (`login`, `logout`, and `run`, including dry runs) take exclusive access to the state directory. If another command holds it, the CLI exits with code 1 and you can retry after that command finishes. Interrupted commands release access once their process exits, and the next command clears abandoned claims. `stats` can still read the journal while another command runs.
+Commands that use the session (`login`, `logout`, and `run`, including dry runs) and `upgrade-log --apply` take exclusive access to the state directory. If another command holds it, the CLI exits with code 1 and you can retry after that command finishes. Interrupted commands release access once their process exits, and the next command clears abandoned claims. `stats` can still read the journal while another command runs.
 
 Everything lives in `~/.config/x-mass-blocker/` (or `$XDG_CONFIG_HOME/x-mass-blocker/`, or `$X_MASS_BLOCKER_HOME`):
 
 - `session.json` holds session cookies and any saved local storage for the X hosts the CLI uses. **Anyone with this file can use your X account.** The CLI saves it with mode `0600` and requires a private state directory owned by you (mode `0700`). Use a regular directory and session file. To revoke the session, run `logout` or end it in X's settings (Security and account access > Apps and sessions). A copy of the file keeps working until the session is revoked.
-- `results.jsonl` is the record of every run. Lines are only ever added, one per visit, so an account's history stays readable:
+- `results.jsonl` is the record of every run. Regular runs append observations and action records so an account's history stays readable:
   ```jsonl
   {"accountId":"123456789","username":"example","status":"blocked","list":"https://blockedforaireply.levels.io/api/usernames.txt","userId":"9007199254740993","at":"2026-11-20T09:42:03.551Z"}
   {"accountId":"123456789","username":"example","status":"unblocked","note":"no longer on the list","list":"https://blockedforaireply.levels.io/api/usernames.txt","userId":"9007199254740993","at":"2026-12-02T10:01:44.120Z"}
