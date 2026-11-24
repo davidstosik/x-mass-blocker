@@ -41,6 +41,7 @@ Exit codes: 0 done, 1 error, 2 stopped early (run again later), 3 not logged in.
 A run that finishes with exhausted retries exits 1. With --json, it still prints the summary.
 Session and results are kept in ${paths.dir}
 (set X_MASS_BLOCKER_HOME to use another folder).
+The session requires a private state directory owned by you (mode 0700).
 `;
 
 const progress = (message) => process.stderr.write(`${message}\n`);

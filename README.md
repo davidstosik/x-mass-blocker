@@ -153,7 +153,7 @@ Commands that use the session (`login`, `logout`, and `run`, including dry runs)
 
 Everything lives in `~/.config/x-mass-blocker/` (or `$XDG_CONFIG_HOME/x-mass-blocker/`, or `$X_MASS_BLOCKER_HOME`):
 
-- `session.json` holds your X session cookies. **Anyone with this file can use your X account.** It's readable only by you (`chmod 600`). To revoke it, run `logout`. Deleting the file yourself isn't enough: a copy of it would keep working until the session is logged out. You can also end the session in X's settings (Security and account access > Apps and sessions).
+- `session.json` holds session cookies and any saved local storage for the X hosts the CLI uses. **Anyone with this file can use your X account.** The CLI saves it with mode `0600` and requires a private state directory owned by you (mode `0700`). Use a regular directory and session file. To revoke the session, run `logout` or end it in X's settings (Security and account access > Apps and sessions). A copy of the file keeps working until the session is revoked.
 - `results.jsonl` is the record of every run. Lines are only ever added, one per visit, so an account's history stays readable:
   ```jsonl
   {"accountId":"123456789","username":"example","status":"blocked","list":"https://blockedforaireply.levels.io/api/usernames.txt","userId":"9007199254740993","at":"2026-11-20T09:42:03.551Z"}

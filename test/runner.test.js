@@ -129,7 +129,7 @@ async function fixture(t, { blocked = true, initialVerification, recovery = [], 
     verified,
     actions,
     closed: () => closed,
-    session: async (token) => writeFile(paths.session, JSON.stringify({ cookies: [{ name: "auth_token", value: token }] })),
+    session: async (token) => writeFile(paths.session, JSON.stringify({ cookies: [{ name: "auth_token", value: token }] }), { mode: 0o600 }),
     run: (options, dependencies) => run(
       { paths, list, unblock: true, progress: () => {}, ...options },
       { startBrowser, ...dependencies },
@@ -287,7 +287,7 @@ test("pardons skip a reassigned handle even when its new owner is manually block
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = { results: path.join(dir, "results.jsonl"), session: path.join(dir, "session.json") };
   const list = path.join(dir, "list.txt");
-  await writeFile(paths.session, JSON.stringify({ cookies: [{ name: "auth_token", value: "fixture" }] }));
+  await writeFile(paths.session, JSON.stringify({ cookies: [{ name: "auth_token", value: "fixture" }] }), { mode: 0o600 });
   await writeFile(list, "alice\n");
 
   const page = new ProfileFixture();
@@ -495,7 +495,7 @@ async function runFixture(t, { onProgress, ...options }) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = { session: path.join(dir, "session.json"), results: path.join(dir, "results.jsonl") };
   const list = path.join(dir, "list.txt");
-  await writeFile(paths.session, JSON.stringify({ cookies: [{ name: "auth_token", value: "fixture" }] }));
+  await writeFile(paths.session, JSON.stringify({ cookies: [{ name: "auth_token", value: "fixture" }] }), { mode: 0o600 });
   await writeFile(list, unblock ? "still_on_list\n" : `${handle}\n`);
   const initial = await ResultLog.load(paths.results, A);
   if (unblock) await initial.record(handle, "blocked", { list, userId });

@@ -11,6 +11,7 @@ import { isUserId } from "./user-id.js";
 const LOGIN_URL = "https://x.com/i/flow/login";
 const LOGOUT_URL = "https://x.com/logout";
 const AUTH_COOKIES = ["auth_token", "ct0"];
+const X_SESSION_HOSTS = ["x.com", "api.x.com"];
 
 /** Opens a visible Chrome window, waits for the user to log in to X, then saves the session. */
 export async function login(sessionFile, progress) {
@@ -30,7 +31,11 @@ export async function login(sessionFile, progress) {
       await sleep(1000);
     }
     await sleep(TIMING.loginCookieSettle);
-    await saveSession(sessionFile, await context.storageState());
+    const { cookies, origins } = await context.storageState();
+    await saveSession(sessionFile, {
+      cookies: cookies.filter(({ domain }) => X_SESSION_HOSTS.includes(domain.replace(/^\./, "").toLowerCase())),
+      origins: origins.filter(({ origin }) => X_SESSION_HOSTS.some((host) => origin === `https://${host}`)),
+    });
   } finally {
     await browser.close().catch(() => {});
   }

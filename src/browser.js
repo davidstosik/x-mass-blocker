@@ -1,4 +1,6 @@
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { chromium } from "playwright-core";
@@ -44,24 +46,67 @@ function launchErrorSummary(error) {
   return error.message.split("\n")[0];
 }
 
+function isPrivate(stats) {
+  return (process.getuid === undefined || stats.uid === process.getuid()) && (stats.mode & 0o077) === 0;
+}
+
+async function checkSessionDirectory(dir) {
+  const stats = await lstat(dir);
+  if (!stats.isDirectory() || !isPrivate(stats)) {
+    throw new CliError(`Session directory must be a private directory owned by you (mode 0700): ${dir}`);
+  }
+}
+
 /** Reads the saved Playwright storageState. Throws NotLoggedInError if there is none. */
 export async function readSession(file) {
-  let state;
+  let contents;
   try {
-    state = JSON.parse(await readFile(file, "utf8"));
+    await checkSessionDirectory(path.dirname(file));
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stats = await handle.stat();
+      if (!stats.isFile() || stats.nlink !== 1 || !isPrivate(stats)) {
+        throw new CliError("Expected a private regular file owned by you (mode 0600) with one link.");
+      }
+      contents = await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
     if (error.code === "ENOENT") throw new NotLoggedInError();
     throw new CliError(`Could not read ${file}: ${error.message}`);
   }
-  if (!state.cookies?.some((cookie) => cookie.name === "auth_token")) throw new NotLoggedInError();
+  let state;
+  try {
+    state = JSON.parse(contents);
+  } catch {
+    throw new CliError(`Could not read ${file}: invalid session JSON.`);
+  }
+  if (!Array.isArray(state?.cookies) || !state.cookies.some((cookie) => cookie?.name === "auth_token")) {
+    throw new NotLoggedInError();
+  }
   return state;
 }
 
-/** Saves a Playwright storageState. It holds the user's full X session, so only they may read it. */
+/** Saves a Playwright storageState by replacing the destination with a private file. */
 export async function saveSession(file, state) {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  await writeFile(file, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-  await chmod(file, 0o600); // writeFile's mode only applies to new files
+  const dir = path.dirname(file);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await checkSessionDirectory(dir);
+  const temporary = path.join(dir, `.session-${randomUUID()}.tmp`);
+  const handle = await open(temporary, "wx", 0o600);
+  try {
+    try {
+      await handle.chmod(0o600);
+      await handle.writeFile(`${JSON.stringify(state, null, 2)}\n`);
+    } finally {
+      await handle.close();
+    }
+    await rename(temporary, file);
+  } catch (error) {
+    await unlink(temporary).catch(() => {});
+    throw error;
+  }
 }
 
 /** Chrome with the saved X session, made to look like a regular (non-headless) Chrome. */
