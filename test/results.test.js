@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -151,4 +151,19 @@ test("blank and broken lines are skipped", async () => {
 test("statePaths honors X_MASS_BLOCKER_HOME, then XDG_CONFIG_HOME", () => {
   assert.equal(statePaths({ X_MASS_BLOCKER_HOME: "/tmp/xmb" }).session, "/tmp/xmb/session.json");
   assert.equal(statePaths({ XDG_CONFIG_HOME: "/cfg" }).results, "/cfg/x-mass-blocker/results.jsonl");
+});
+
+test("appending after a torn line preserves it and starts a readable record", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "xmb-torn-log-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "results.jsonl");
+  const prefix = JSON.stringify(entry("alice", "blocked", { accountId: "123" })) + "\n" +
+    '{"accountId":"123","username":"bob","sta';
+  await writeFile(file, prefix);
+
+  const log = await ResultLog.load(file, "123");
+  await log.record("carol", "unblocked");
+  const contents = await readFile(file, "utf8");
+  assert.ok(contents.startsWith(prefix + "\n"));
+  assert.deepEqual((await ResultLog.load(file, "123")).tally(), { blocked: 1, unblocked: 1 });
 });

@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { fork } from "node:child_process";
+import { once } from "node:events";
 import { chmod, link, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,7 +8,7 @@ import { test } from "node:test";
 import { chromium } from "playwright-core";
 import { launchChrome, readSession, saveSession } from "../src/browser.js";
 import { CliError, NotLoggedInError } from "../src/errors.js";
-import { login } from "../src/login.js";
+import { login, logout } from "../src/login.js";
 import { run } from "../src/runner.js";
 
 const sandboxFailure = new Error(
@@ -128,6 +130,15 @@ test("login reports sandbox startup failure before navigating", async (t) => {
   assertSandboxedAttempts(launch, false);
 });
 
+test("logout uses the same launch options before navigating", async (t) => {
+  const { file } = await sessionFixture(t);
+  await saveSession(file, session);
+  const launch = mockFailedLaunch(t);
+
+  await assert.rejects(logout(file, () => {}), /Could not start Google Chrome or Playwright Chromium/);
+  assertSandboxedAttempts(launch, true, ["chrome", undefined, "chrome", undefined]);
+});
+
 for (const headed of [true, false]) {
   test(`authenticated ${headed ? "headed" : "headless"} run reports sandbox startup failure`, async (t) => {
     const dir = await mkdtemp(path.join(tmpdir(), "x-mass-blocker-test-"));
@@ -139,9 +150,52 @@ for (const headed of [true, false]) {
     const launch = mockFailedLaunch(t);
 
     await assert.rejects(run({ paths, list, headed, dryRun: true, progress: () => {} }), checkLaunchError);
-    assertSandboxedAttempts(launch, !headed);
+    assertSandboxedAttempts(launch, !headed, ["chrome", undefined], false);
   });
 }
+
+test("a second Ctrl-C waits for browser closure before exiting 130", { timeout: 5000 }, async (t) => {
+  const { dir, file } = await sessionFixture(t);
+  await saveSession(file, session);
+  const preload = `
+    import { XBrowser } from ${JSON.stringify(import.meta.resolve("../src/browser.js"))};
+    XBrowser.start = async () => ({
+      async newPage() {
+        process.send("browser started");
+        await new Promise((resolve) => process.once("disconnect", resolve));
+      },
+      async close() {
+        process.send("browser closing");
+        await new Promise((resolve) => process.once("message", resolve));
+        await new Promise((resolve) => process.send("browser closed", resolve));
+      },
+    });
+  `;
+  const child = fork(new URL("../bin/x-mass-blocker.js", import.meta.url), ["run"], {
+    env: { ...process.env, X_MASS_BLOCKER_HOME: dir },
+    execArgv: ["--import", `data:text/javascript,${encodeURIComponent(preload)}`],
+    silent: true,
+  });
+  t.after(() => child.kill());
+  const exited = once(child, "exit");
+  assert.equal((await once(child, "message"))[0], "browser started");
+  const stopping = new Promise((resolve) => {
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+      if (stderr.includes("Stopping after any action in flight")) resolve();
+    });
+  });
+  child.kill("SIGINT");
+  await stopping;
+  const closing = once(child, "message");
+  child.kill("SIGINT");
+  assert.equal((await closing)[0], "browser closing");
+  const closed = once(child, "message");
+  child.send("finish closing");
+  assert.equal((await closed)[0], "browser closed");
+  assert.deepEqual(await exited, [130, null]);
+});
 
 function mockFailedLaunch(t) {
   return t.mock.method(chromium, "launch", async ({ channel }) => {
@@ -158,11 +212,12 @@ function checkLaunchError(error) {
   return true;
 }
 
-function assertSandboxedAttempts(launch, headless) {
+function assertSandboxedAttempts(launch, headless, channels = ["chrome", undefined], handleSIGINT) {
   const calls = launch.mock.calls.map(({ arguments: [options] }) => options);
-  assert.deepEqual(calls.map((options) => options.channel), ["chrome", undefined]);
+  assert.deepEqual(calls.map((options) => options.channel), channels);
   for (const options of calls) {
     assert.equal(options.chromiumSandbox, true);
+    assert.equal(options.handleSIGINT, handleSIGINT);
     assert.equal(options.headless, headless);
     assert.ok(!options.args.includes("--no-sandbox"));
   }

@@ -410,10 +410,10 @@ class FixturePage extends EventEmitter {
   actionRequests = 0;
   optimistic = false;
 
-  constructor({ unblock, status, overrides, missingReply, applyAction, retryUserId }) {
+  constructor({ unblock, status, overrides, missingReply, applyAction, retryUserId, blocked = unblock }) {
     super();
     this.unblock = unblock;
-    this.blocked = unblock;
+    this.blocked = blocked;
     this.missingReply = missingReply;
     this.applyAction = applyAction;
     this.retryUserId = retryUserId;
@@ -469,8 +469,9 @@ class FixturePage extends EventEmitter {
     });
   }
 
-  respond() {
+  async respond() {
     this.actionRequests++;
+    await this.onRequest?.();
     this.lastRequestAt = performance.now();
     this.optimistic = true;
     const action = this.unblock ? "destroy" : "create";
@@ -489,7 +490,7 @@ class FixturePage extends EventEmitter {
   }
 }
 
-async function runFixture(t, { onProgress, ...options }) {
+async function runFixture(t, { onProgress, onRequest, seed, runOptions, ...options }) {
   const { unblock } = options;
   const dir = await mkdtemp(path.join(tmpdir(), "x-mass-blocker-runner-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -500,7 +501,9 @@ async function runFixture(t, { onProgress, ...options }) {
   const initial = await ResultLog.load(paths.results, A);
   if (unblock) await initial.record(handle, "blocked", { list, userId });
 
+  await seed?.(initial, list);
   const page = new FixturePage(options);
+  page.onRequest = () => onRequest?.(paths);
   t.mock.method(XBrowser, "start", async () => ({
     isConnected: true,
     newPage: async () => page,
@@ -513,8 +516,9 @@ async function runFixture(t, { onProgress, ...options }) {
   const result = await run({
     paths, list, unblock, limit: 1, dailyCap: 2, dryRun: false,
     progress: (message) => onProgress?.(message, page),
+    ...runOptions,
   });
-  return { result, log: await ResultLog.load(paths.results, A), list, page };
+  return { result, log: await ResultLog.load(paths.results, A), list, page, paths };
 }
 
 test("matched unblock HTTP 429 backs off and leaves the target eligible", async (t) => {
@@ -568,27 +572,20 @@ test("unrelated responses and an optimistic page cannot confirm a missing respon
 });
 
 for (const unblock of [false, true]) {
-  const action = unblock ? "unblocked" : "blocked";
-  test(`records ${action} when a retry verifies the state after a missing reply`, async (t) => {
-    const progress = [];
-    const { result, log, list, page } = await runFixture(t, {
-      unblock,
-      missingReply: true,
-      applyAction: true,
-      onProgress: (message) => progress.push(message),
-    });
-    assert.ok(progress.some((message) => /no matching block action response from X\. Retrying/.test(message)));
+  const observed = unblock ? "not_blocked" : "already_blocked";
+  test(`records ${observed} without crediting an action when the reply is missing`, async (t) => {
+    const { result, log, list, page } = await runFixture(t, { unblock, missingReply: true, applyAction: true });
     assert.equal(page.actionRequests, 1);
-    assert.deepEqual(result.byStatus, { [action]: 1 });
-    assert.equal(log.lastAction(handle).status, action);
-    assert.equal(log.lastAction(handle).note, "confirmed on retry");
-    assert.equal(log.lastAction(handle).userId, userId);
-    assert.equal(log.countActionsSince(Date.now() - DAY), unblock ? 2 : 1);
-    if (unblock) assert.deepEqual(log.pardoned(list, ["still_on_list"]), []);
+    assert.deepEqual(result.byStatus, { [observed]: 1 });
+    assert.equal(log.latest(handle).note, "state observed after an unconfirmed action");
+    assert.equal(log.pendingAction(handle), undefined);
+    assert.equal(log.lastAction(handle)?.status, unblock ? "blocked" : undefined);
+    assert.equal(log.countActionsSince(Date.now() - DAY), unblock ? 1 : 0);
+    assert.deepEqual(log.pardoned(list, ["still_on_list"]), []);
   });
 }
 
-test("a retry cannot confirm the action from a different X user ID", async (t) => {
+test("a retry cannot reconcile an action against a different X user ID", async (t) => {
   const { result, log, page } = await runFixture(t, {
     unblock: false, missingReply: true, applyAction: true, retryUserId: "987654321",
   });
@@ -598,8 +595,105 @@ test("a retry cannot confirm the action from a different X user ID", async (t) =
 });
 
 test("an explicit HTTP failure cannot be credited on retry", async (t) => {
-  const { result, log, page } = await runFixture(t, { unblock: false, status: 500, applyAction: true });
+  const { result, log, page, paths } = await runFixture(t, { unblock: false, status: 500, applyAction: true });
   assert.equal(page.actionRequests, 1);
   assert.deepEqual(result.byStatus, { already_blocked: 1 });
   assert.equal(log.countActionsSince(Date.now() - DAY), 0);
+  assert.equal(log.pendingAction(handle), undefined);
+  const rows = (await readFile(paths.results, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(rows.map(({ status }) => status), ["action_pending", "action_failed", "already_blocked"]);
+  assert.equal(rows[0].actionId, rows[1].actionId);
+});
+
+test("a restart retries a pending block when it is still needed, with a new durable intent", async (t) => {
+  let priorIntent;
+  let journalAtRequest;
+  const { result, log } = await runFixture(t, {
+    unblock: false,
+    seed: async (log, list) => {
+      await log.record(handle, "already_blocked", { list, userId });
+      priorIntent = await log.recordPending(handle, "block", { list, userId });
+    },
+    onRequest: async (paths) => {
+      journalAtRequest = await ResultLog.load(paths.results, A);
+    },
+  });
+  assert.equal(result.blocked, 1);
+  const pending = journalAtRequest.pendingAction(handle);
+  assert.equal(pending.userId, userId);
+  assert.notEqual(pending.actionId, priorIntent.actionId);
+  assert.equal(log.lastAction(handle).actionId, pending.actionId);
+  assert.equal(log.pendingAction(handle), undefined);
+});
+
+test("a restart observes an already-applied block without renewing older ownership", async (t) => {
+  const { result, log, list, page } = await runFixture(t, {
+    unblock: false, blocked: true,
+    seed: async (log, list) => {
+      await log.record(handle, "blocked", { list, userId });
+      await log.recordPending(handle, "block", { list, userId });
+    },
+  });
+  assert.deepEqual(result.byStatus, { already_blocked: 1 });
+  assert.equal(page.actionRequests, 0);
+  assert.equal(log.pendingAction(handle), undefined);
+  assert.equal(log.countActionsSince(Date.now() - DAY), 1);
+  assert.deepEqual(log.pardoned(list, []), []);
+});
+
+test("a restart will not retry an intent for a reassigned handle", async (t) => {
+  const { result, page, log } = await runFixture(t, {
+    unblock: false,
+    seed: (log, list) => log.recordPending(handle, "block", { list, userId: "987654321" }),
+  });
+  assert.deepEqual(result.byStatus, { mismatch: 1 });
+  assert.equal(page.actionRequests, 0);
+  assert.equal(log.pendingAction(handle).userId, "987654321");
+});
+
+test("interrupting an in-flight request saves its outcome and skips the next target", async (t) => {
+  const controller = new AbortController();
+  let pendingAtRequest;
+  const { result, log, page } = await runFixture(t, {
+    unblock: false,
+    runOptions: { signal: controller.signal, limit: undefined },
+    seed: async (log, list) => writeFile(list, `${handle}\nnext_target\n`),
+    onRequest: async (paths) => {
+      pendingAtRequest = (await ResultLog.load(paths.results, A)).pendingAction(handle);
+      controller.abort();
+    },
+  });
+  assert.equal(result.stopped, "interrupted");
+  assert.equal(result.visited, 1);
+  assert.equal(result.blocked, 1);
+  assert.equal(result.remaining, 1);
+  assert.equal(page.actionRequests, 1);
+  assert.equal(log.lastAction(handle).actionId, pendingAtRequest.actionId);
+  assert.equal(log.pendingAction(handle), undefined);
+});
+
+test("a restart retries a pending pardon while the verified target is still blocked", async (t) => {
+  const { result, log, list, page } = await runFixture(t, {
+    unblock: true,
+    seed: (log, list) => log.recordPending(handle, "unblock", { list, userId }),
+  });
+  assert.equal(result.unblocked, 1);
+  assert.equal(page.actionRequests, 1);
+  assert.equal(log.pendingAction(handle), undefined);
+  assert.deepEqual(log.pardoned(list, []), []);
+});
+
+test("a dry run leaves a pending action and the journal untouched", async (t) => {
+  let before;
+  const { result, log, page, paths } = await runFixture(t, {
+    unblock: false, blocked: true, runOptions: { dryRun: true },
+    seed: async (log, list) => {
+      await log.recordPending(handle, "block", { list, userId });
+      before = await readFile(log.file, "utf8");
+    },
+  });
+  assert.deepEqual(result.byStatus, { already_blocked: 1 });
+  assert.equal(page.actionRequests, 0);
+  assert.equal(log.pendingAction(handle).userId, userId);
+  assert.equal(await readFile(paths.results, "utf8"), before);
 });

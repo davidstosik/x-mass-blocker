@@ -12,8 +12,8 @@ export function listId(source) {
 }
 
 /** Loads a list of X handles from a URL or a local file. */
-export async function loadList(source) {
-  const text = isUrl(source) ? await download(source) : await readLocal(source);
+export async function loadList(source, { signal } = {}) {
+  const text = isUrl(source) ? await download(source, signal) : await readLocal(source);
   const handles = parseList(text);
   if (handles.length === 0) throw new CliError(`No usernames found in ${source}.`);
   return handles;
@@ -34,15 +34,16 @@ export function parseList(text) {
   return handles;
 }
 
-async function download(url) {
-  let response;
+async function download(url, signal) {
   try {
-    response = await fetch(url, { headers: { "user-agent": "x-mass-blocker" } });
+    const response = await fetch(url, { signal, headers: { "user-agent": "x-mass-blocker" } });
+    if (!response.ok) throw new CliError(`Could not download the list from ${url}: HTTP ${response.status}`);
+    return await response.text();
   } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof CliError) throw error;
     throw new CliError(`Could not download the list from ${url}: ${error.cause?.message ?? error.message}`);
   }
-  if (!response.ok) throw new CliError(`Could not download the list from ${url}: HTTP ${response.status}`);
-  return response.text();
 }
 
 async function readLocal(file) {

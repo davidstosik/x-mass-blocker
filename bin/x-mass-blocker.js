@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
+import { XBrowser } from "../src/browser.js";
 import { DAY, DEFAULT_LIST_URL, EXIT, statePaths } from "../src/config.js";
 import { CliError } from "../src/errors.js";
 import { login, loginWithPastedCookies, logout } from "../src/login.js";
@@ -31,13 +32,14 @@ Options for run:
   --json                 Print the summary as JSON on stdout (progress always goes to stderr)
 
 Run verifies the signed-in X account before using its history, even with no tasks queued.
-Blocks and unblocks are recorded only after X confirms the action for the verified target
-or a retry verifies the target’s new state after a missing reply.
+Run saves action intents before clicking and credits actions only after X confirms them.
+If a reply is missing and the desired state is already present, ownership remains unresolved.
+Ctrl-C stops new work and lets an action in flight settle. A second Ctrl-C closes the browser and exits.
 
 Login, logout and run (including dry runs) require exclusive access to the state folder.
 If it is busy, try again after the other command finishes.
 
-Exit codes: 0 done, 1 error, 2 stopped early (run again later), 3 not logged in.
+Exit codes: 0 done, 1 error, 2 stopped early (run again later), 3 not logged in, 130 interrupted.
 A run that finishes with exhausted retries exits 1. With --json, it still prints the summary.
 Session and results are kept in ${paths.dir}
 (set X_MASS_BLOCKER_HOME to use another folder).
@@ -74,23 +76,48 @@ async function runCommand(args, paths) {
     json: { type: "boolean" },
   });
 
-  process.once("SIGINT", () => {
-    progress("\nInterrupted. Progress is saved: run again to continue.");
-    process.exit(130);
-  });
-
-  const summary = await run({
-    paths,
-    list: options.list ?? DEFAULT_LIST_URL,
-    limit: positiveInteger(options.limit, "--limit"),
-    dailyCap: positiveInteger(options["daily-cap"], "--daily-cap") ?? null,
-    dryRun: Boolean(options["dry-run"]),
-    headed: Boolean(options.headed),
-    recheck: Boolean(options.recheck),
-    unblock: !options["no-unblock"],
-    allowMassUnblock: Boolean(options["allow-mass-unblock"]),
-    progress,
-  });
+  const interruption = new AbortController();
+  let browserStartup;
+  let forcedExit;
+  const startBrowser = (options) => {
+    browserStartup = XBrowser.start(options);
+    return browserStartup;
+  };
+  const interrupt = () => {
+    if (!interruption.signal.aborted) {
+      progress("\nStopping after any action in flight settles. Press Ctrl-C again to close the browser and exit.");
+      interruption.abort();
+    } else {
+      forcedExit ??= (async () => {
+        try {
+          const browser = await browserStartup;
+          await browser?.close();
+        } finally {
+          process.exit(130);
+        }
+      })();
+    }
+  };
+  process.on("SIGINT", interrupt);
+  let summary;
+  try {
+    summary = await run({
+      paths,
+      list: options.list ?? DEFAULT_LIST_URL,
+      limit: positiveInteger(options.limit, "--limit"),
+      dailyCap: positiveInteger(options["daily-cap"], "--daily-cap") ?? null,
+      dryRun: Boolean(options["dry-run"]),
+      headed: Boolean(options.headed),
+      recheck: Boolean(options.recheck),
+      unblock: !options["no-unblock"],
+      allowMassUnblock: Boolean(options["allow-mass-unblock"]),
+      progress,
+      signal: interruption.signal,
+    }, { startBrowser });
+  } finally {
+    await forcedExit;
+    process.removeListener("SIGINT", interrupt);
+  }
 
   if (options.json) {
     console.log(JSON.stringify(summary, null, 2));
@@ -106,6 +133,7 @@ async function runCommand(args, paths) {
         (summary.remaining === null ? "" : ` ${n(summary.remaining)} accounts left on the list.`),
     );
   }
+  if (summary.stopped === "interrupted") return 130;
   if (summary.stopped) return EXIT.STOPPED;
   return summary.failed > 0 ? EXIT.ERROR : EXIT.OK;
 }

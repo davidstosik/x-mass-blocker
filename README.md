@@ -124,7 +124,7 @@ Options for `run`:
 | `--allow-mass-unblock` | | Unblock them even if unusually many left the list at once (see below). |
 | `--json` | | Print the summary as JSON on stdout. Progress always goes to stderr. |
 
-Exit codes: `0` done, `1` error, `2` stopped early (daily cap, rate limit or repeated failures: run again later), `3` not logged in.
+Exit codes: `0` done, `1` error, `2` stopped early (daily cap, rate limit or repeated failures: run again later), `3` not logged in, `130` interrupted.
 
 A run that finishes with one or more targets that exhausted their retries exits with code `1`. An early stop still exits with code `2`. With `--json`, the run prints its summary in both cases.
 
@@ -135,9 +135,10 @@ A run that finishes with one or more targets that exhausted their retries exits 
 - For each username it opens `x.com/USERNAME` and reads both X's own API response and the page to tell whether the account exists, is suspended or is already blocked.
 - It records a missing account only when X explicitly reports it. If the response and page are both inconclusive, it retries the lookup and leaves the target eligible for future runs.
 - It checks that the profile and the Block menu show the right handle, then blocks through the ··· menu the way you would, one account every 3 to 5 seconds.
-- It records a block or unblock after X confirms the target’s user ID and handle. If the action reply is missing, a retry can confirm the change by checking the block state of the same user ID.
+- It journals each block or unblock intent before clicking and records the outcome once X confirms success or returns a failure. On restart, an unfinished action is checked when its target is eligible under the current list and run options. The retry verifies the target’s saved user ID before sending a request again. If the desired state is already present after a missing reply, the tool records the observation and leaves ownership unresolved.
+- If a handle on the list now points to a different X user ID than its pending block, the tool leaves the intent unresolved and reports `mismatch` whenever it checks that handle.
 - On errors it retries after 30 seconds, then 15 minutes twice. It stops after 3 failures in a row or when X keeps rate limiting.
-- Each result is saved right away, so you can stop it with Ctrl-C at any time.
+- Ctrl-C stops new work and lets an action in flight settle. A second Ctrl-C closes the browser and exits. The next append starts on a fresh line if the journal ends with a partial record.
 
 ### Pardons
 

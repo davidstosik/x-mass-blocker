@@ -16,9 +16,10 @@ const PROBE_URL = "https://x-mass-blocker.invalid/";
  * Launches the installed Google Chrome, or Playwright's own Chromium if the user installed it.
  * The flags hide the usual automation markers (navigator.webdriver, the "controlled by" bar).
  */
-export async function launchChrome({ headless, args = [] }) {
+export async function launchChrome({ headless, args = [], handleSIGINT }) {
   const options = {
     headless,
+    handleSIGINT,
     chromiumSandbox: true,
     ignoreDefaultArgs: ["--enable-automation"],
     args: ["--disable-blink-features=AutomationControlled", ...args],
@@ -121,9 +122,10 @@ export class XBrowser {
   }
 
   /** `storageState` is a session read with readSession. */
-  static async start({ storageState, headed = false }) {
+  static async start({ storageState, headed = false, handleSIGINT }) {
     const browser = await launchChrome({
       headless: !headed,
+      handleSIGINT,
       args: ["--blink-settings=imagesEnabled=false"],
     });
     try {
